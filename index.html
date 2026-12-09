@@ -397,6 +397,18 @@ label.field { display: block; font-size: 12px; color: var(--muted); margin: 14px
 .btn.danger-solid { background: #dc2626; border-color: #dc2626; color: #fff; }
 .btn.danger-solid:hover { background: #b91c1c; }
 
+/* ---------- Reminders ---------- */
+.play.bell.on { color: var(--pink); border-color: var(--pink-border); background: var(--pink-tint); }
+.task .meta .remind-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--pink-text); }
+.remind-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
+.remind-box.set { border-color: var(--pink-border); }
+.remind-set { display: flex; gap: 12px; align-items: flex-start; }
+.remind-set > .i { color: var(--pink); margin-top: 3px; }
+.remind-set .when { font-family: "DM Sans"; font-weight: 700; font-size: 18px; letter-spacing: -0.01em; }
+.remind-set .when.past { color: var(--muted); }
+a.btn { text-decoration: none; }
+@media (max-width: 860px) { .task .play { width: 34px; height: 34px; } }
+
 </style>
 <script>
   // Apply the saved theme before anything paints (black by default).
@@ -438,6 +450,7 @@ label.field { display: block; font-size: 12px; color: var(--muted); margin: 14px
     <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5"/></symbol>
     <symbol id="i-logo" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" stroke-width="3"/></symbol>
   </defs>
@@ -1197,6 +1210,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (focusState() && focusState().taskId === id) endFocus(false);
       t.status = "done";
       t.completed_at = (/* @__PURE__ */ new Date()).toISOString();
+      if (reminderOf(id)) {
+        const r = { ...reminders() };
+        delete r[id];
+        S.settings.reminders = r;
+        persist("settings");
+      }
     } else {
       t.status = t.time_spent > 0 ? "progress" : "todo";
       t.completed_at = null;
@@ -1230,6 +1249,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     const t = taskById(id);
     if (!t || !await ask(`Delete "${t.title}"? This can't be undone.`)) return;
     S.tasks = S.tasks.filter((x) => x.id !== id);
+    if (reminderOf(id)) {
+      const r = { ...reminders() };
+      delete r[id];
+      S.settings.reminders = r;
+      persist("settings");
+    }
     S.notes.forEach((n) => {
       if (n.task_id === id) n.task_id = null;
     });
@@ -1242,6 +1267,109 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       toast("Couldn't delete. Check your connection.");
       refresh(true);
     }
+  }
+  var reminders = () => S.settings.reminders || {};
+  var reminderOf = (id) => reminders()[id] || null;
+  function setReminder(id, iso) {
+    const r = { ...reminders() };
+    if (iso) r[id] = iso;
+    else delete r[id];
+    S.settings.reminders = r;
+    persist("settings");
+    if (iso && "Notification" in window && Notification.permission === "default") {
+      try {
+        Notification.requestPermission();
+      } catch {
+      }
+    }
+    refreshTaskSheet();
+    rerender();
+  }
+  var pad2 = (n) => String(n).padStart(2, "0");
+  var localInput = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  var gcalStamp = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}T${pad2(d.getHours())}${pad2(d.getMinutes())}00`;
+  function timeLabel(d) {
+    let h = d.getHours();
+    const m = d.getMinutes();
+    const ap = h < 12 ? "AM" : "PM";
+    h = h % 12 || 12;
+    return m ? `${h}:${pad2(m)} ${ap}` : `${h} ${ap}`;
+  }
+  function remindLabel(iso) {
+    const d = new Date(iso);
+    const diff = dayDiff(todayStr(d), todayStr());
+    if (diff === 0) return timeLabel(d);
+    if (diff === 1) return `Tomorrow ${timeLabel(d)}`;
+    if (diff === -1) return `Yesterday ${timeLabel(d)}`;
+    return `${shortDate(todayStr(d))}, ${timeLabel(d)}`;
+  }
+  function gcalUrl(t, iso) {
+    const start2 = new Date(iso), end = new Date(start2.getTime() + 15 * 6e4);
+    let tz = "UTC";
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch {
+    }
+    const details = [t.description || "", t.tag ? "#" + t.tag : "", "From Tracker"].filter(Boolean).join("\n");
+    const q = new URLSearchParams({ action: "TEMPLATE", text: t.title, dates: `${gcalStamp(start2)}/${gcalStamp(end)}`, details, ctz: tz });
+    return "https://calendar.google.com/calendar/render?" + q.toString();
+  }
+  function quickReminder(kind, t) {
+    const d = /* @__PURE__ */ new Date();
+    if (kind === "1h") {
+      d.setMinutes(d.getMinutes() + 60, 0, 0);
+    } else if (kind === "evening") {
+      d.setHours(17, 0, 0, 0);
+      if (d < /* @__PURE__ */ new Date()) d.setDate(d.getDate() + 1);
+    } else if (kind === "tomorrow") {
+      d.setDate(d.getDate() + 1);
+      d.setHours(10, 0, 0, 0);
+    } else if (kind === "due" && t.due_date) {
+      const [y, m, dd] = t.due_date.split("-").map(Number);
+      d.setFullYear(y, m - 1, dd);
+      d.setHours(9, 0, 0, 0);
+    }
+    return d.toISOString();
+  }
+  function reminderHTML(t) {
+    const iso = reminderOf(t.id);
+    const past = iso && new Date(iso) < /* @__PURE__ */ new Date();
+    return `<label class="field">Reminder</label>
+    <div class="remind-box ${iso ? "set" : ""}" id="remind-box">
+      ${iso ? `<div class="remind-set">${icon("bell")}<div><div class="when ${past ? "past" : ""}">${esc(remindLabel(iso))}${past ? " \xB7 passed" : ""}</div>
+          <div class="small muted">Tap the button to save it in Google Calendar, which sends the alert.</div></div></div>
+        <div class="row wrap" style="gap:8px;margin-top:12px">
+          <a class="btn primary sm" href="${esc(gcalUrl(t, iso))}" target="_blank" rel="noopener">${icon("calendar", "i-sm")}Add to Google Calendar</a>
+          <button class="btn sm" data-action="remind-clear">Remove</button>
+        </div>` : ""}
+      <div class="chips" style="margin-top:${iso ? "12px" : "0"}">
+        <button class="chip" data-action="remind-quick" data-v="1h">In 1 hour</button>
+        <button class="chip" data-action="remind-quick" data-v="evening">5 PM</button>
+        <button class="chip" data-action="remind-quick" data-v="tomorrow">Tomorrow 10 AM</button>
+        ${t.due_date ? `<button class="chip" data-action="remind-quick" data-v="due">Due date 9 AM</button>` : ""}
+      </div>
+      <input class="input" type="datetime-local" data-action="remind-input" value="${iso ? localInput(new Date(iso)) : ""}" aria-label="Reminder date and time" style="margin-top:10px">
+    </div>`;
+  }
+  function tickReminders() {
+    const now = Date.now();
+    const fired = ls.get("fired", {});
+    let changed = false;
+    for (const [id, iso] of Object.entries(reminders())) {
+      const at = new Date(iso).getTime();
+      if (at > now || now - at > 30 * 6e4 || fired[id + iso]) continue;
+      fired[id + iso] = 1;
+      changed = true;
+      const t = taskById(id);
+      if (!t || isDone(t)) continue;
+      beep();
+      toast("Reminder: " + t.title, "Open", () => openTask(id), 15e3);
+      try {
+        if ("Notification" in window && Notification.permission === "granted") new Notification("Reminder", { body: t.title, icon: "icon-192.png" });
+      } catch {
+      }
+    }
+    if (changed) ls.set("fired", fired);
   }
   function taskRow(t) {
     const due = dueInfo(t.due_date, isDone(t));
@@ -1260,10 +1388,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         ${due ? `<span class="due ${due.cls}">${esc(due.label)}</span>` : ""}
         ${subs.length ? `<span>${icon("check", "i-sm")} ${subDone}/${subs.length}</span>` : ""}
         ${noteCount ? `<span>${icon("notes", "i-sm")} ${noteCount}</span>` : ""}
+        ${reminderOf(t.id) && !isDone(t) ? `<span class="remind-tag">${icon("bell", "i-sm")} ${esc(remindLabel(reminderOf(t.id)))}</span>` : ""}
         ${running || t.time_spent ? `<span class="time time-m" data-clock="${t.id}" data-fmt="${running ? "clock" : "dur"}">${icon("clock", "i-sm")} ${running ? clock(elapsed(t)) : fmtDur(t.time_spent)}</span>` : ""}
       </div>
     </div>
     <span class="time" data-clock="${t.id}" data-fmt="${running ? "clock" : "dur"}">${running ? clock(elapsed(t)) : t.time_spent ? fmtDur(t.time_spent) : ""}</span>
+    ${isDone(t) ? "" : `<button class="play bell ${reminderOf(t.id) ? "on" : ""}" data-action="remind" data-id="${t.id}" aria-label="Set reminder">${icon("bell", "i-sm")}</button>`}
     ${isDone(t) ? "" : `<button class="play" data-action="timer" data-id="${t.id}" aria-label="${running ? "Pause timer" : "Start timer"}">${icon(running ? "pause" : "play", "i-sm")}</button>`}
   </div>`;
   }
@@ -1578,6 +1708,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       x.textContent = fmtDur(S.tasks.reduce((s, t) => s + todaysTime(t), 0));
     });
     tickFocus();
+    tickReminders();
   }, 1e3);
   var sheetHistory = false;
   function openSheet(html, kind, id) {
@@ -1649,6 +1780,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           <select class="input" data-tf="tag"><option value="">No tag</option>${[.../* @__PURE__ */ new Set([...tags(), ...t.tag ? [t.tag] : []])].map((g) => `<option value="${esc(g)}" ${t.tag === g ? "selected" : ""}>#${esc(g)}</option>`).join("")}</select></div>
         <div><label class="field">Due date</label><input class="input" type="date" data-tf="due_date" value="${esc(t.due_date || "")}"></div>
       </div>
+      ${isDone(t) ? "" : reminderHTML(t)}
       <div class="timer-box ${running ? "running" : ""}" id="timer-box">
         <div><div class="small" style="opacity:.75">${running ? "Timer running" : "Time logged"}</div>
           <div class="clock" data-clock="${t.id}" data-fmt="clock">${clock(elapsed(t))}</div></div>
@@ -1691,6 +1823,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const tmp = document.createElement("div");
       tmp.innerHTML = taskSheetHTML(t);
       box.replaceWith($("#timer-box", tmp));
+      const rb = $("#remind-box"), nrb = $("#remind-box", tmp);
+      if (rb && nrb) rb.replaceWith(nrb);
     }
     $$('[data-seg="status"] button').forEach((b) => b.classList.toggle("on", b.dataset.v === t.status));
     $$('[data-seg="priority"] button').forEach((b) => b.classList.toggle("on", b.dataset.v === t.priority));
@@ -2158,6 +2292,23 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           await toggleTimer(id);
           refreshTaskSheet();
           return;
+        case "remind": {
+          openTask(id);
+          setTimeout(() => {
+            const b = $("#remind-box");
+            if (b) b.scrollIntoView({ behavior: "smooth", block: "center" });
+          }, 260);
+          return;
+        }
+        case "remind-quick": {
+          const t = taskById(S.sheet && S.sheet.id);
+          if (t) setReminder(t.id, quickReminder(v, t));
+          return;
+        }
+        case "remind-clear": {
+          if (S.sheet) setReminder(S.sheet.id, null);
+          return;
+        }
         case "focus":
           startFocus(id);
           return;
@@ -2457,6 +2608,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     if (el.dataset.action === "import") {
       importBackup(el.files[0]);
       el.value = "";
+      return;
+    }
+    if (el.dataset.action === "remind-input" && S.sheet) {
+      const d = el.value ? new Date(el.value) : null;
+      setReminder(S.sheet.id, d && !isNaN(d) ? d.toISOString() : null);
       return;
     }
     if (el.dataset.action === "note-tag-input") addNoteTag(el);
