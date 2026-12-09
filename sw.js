@@ -1,12 +1,8 @@
 // Service worker: lets the app open instantly and without internet.
 // Your own files are fetched fresh when online (so updates arrive) and
 // fall back to the saved copy when offline. Data requests are never cached here.
-const CACHE = 'tracker-v1';
-const SHELL = [
-  './', 'index.html', 'css/app.css', 'js/app.js', 'js/store.js', 'js/media.js', 'js/util.js', 'js/config.js',
-  'js/vendor/supabase.js', 'js/vendor/jszip.min.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
-];
+const CACHE = 'tracker-v2';
+const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
